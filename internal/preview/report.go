@@ -58,7 +58,7 @@ func (r Report) Markdown() string {
 				fmt.Fprintf(&b, "| and %d more | |\n", len(r.Dashboards)-maxRows)
 				break
 			}
-			fmt.Fprintf(&b, "| %s | `%s` |\n", link(it), cell(it.Source))
+			fmt.Fprintf(&b, "| %s | %s |\n", link(it), code(it.Source))
 		}
 	}
 	if len(r.Rules) > 0 {
@@ -68,20 +68,15 @@ func (r Report) Markdown() string {
 				fmt.Fprintf(&b, "| and %d more | | |\n", len(r.Rules)-maxRows)
 				break
 			}
-			fmt.Fprintf(&b, "| %s | %s | `%s` |\n", link(it), cell(it.Group), cell(it.Source))
+			fmt.Fprintf(&b, "| %s | %s | %s |\n", link(it), cell(it.Group), code(it.Source))
 		}
 		if r.ContactPoint != "" {
 			fmt.Fprintf(&b, "\nPreview alerts go only to the `%s` contact point, never through your notification policies. Recording rules are paused.\n", r.ContactPoint)
 		} else {
-			b.WriteString("\nPreview alert rules are paused, so nothing notifies. Set `contact-point` to watch them fire.\n")
+			b.WriteString("\nPreview alert rules are paused, so nothing notifies. Don't unpause them: without a contact point, they would go through your real notification policies. Set `contact-point` to watch them fire.\n")
 		}
 	}
-	if len(r.Warnings) > 0 {
-		b.WriteString("\nSkipped:\n")
-		for _, w := range r.Warnings {
-			fmt.Fprintf(&b, "- %s\n", w)
-		}
-	}
+	skipped(&b, r.Warnings)
 	b.WriteString("\nRemoved when this PR is merged or closed")
 	if r.StaleDays > 0 {
 		fmt.Fprintf(&b, ", or after %d days without activity", r.StaleDays)
@@ -107,9 +102,40 @@ func (r Report) Text() string {
 	return b.String()
 }
 
-// Removed is the comment left once a preview is gone.
-func Removed(reason string) string {
-	return Marker + "\n### Grafana preview\n\nRemoved: " + reason + "\n"
+// Removed is the comment left once a preview is gone, with the files that
+// couldn't be read, if that is why.
+func Removed(reason string, warnings []string) string {
+	var b strings.Builder
+	b.WriteString(Marker + "\n### Grafana preview\n\nRemoved: " + reason + "\n")
+	skipped(&b, warnings)
+	return b.String()
+}
+
+// maxComment stays under GitHub's limit of 65,536 characters per comment.
+const maxComment = 65000
+
+// Fit cuts a comment that GitHub would refuse as too long.
+func Fit(md string) string {
+	if len(md) <= maxComment {
+		return md
+	}
+	return strings.ToValidUTF8(md[:maxComment-200], "") + "\n\nCut to fit GitHub's comment limit. The job log has everything.\n"
+}
+
+// skipped lists files that couldn't be read. Each sits in a code span, so
+// nothing in a file name or parser error renders as Markdown or a mention.
+func skipped(b *strings.Builder, warnings []string) {
+	if len(warnings) == 0 {
+		return
+	}
+	b.WriteString("\nSkipped:\n")
+	for i, w := range warnings {
+		if i == maxRows {
+			fmt.Fprintf(b, "- and %d more\n", len(warnings)-maxRows)
+			break
+		}
+		fmt.Fprintf(b, "- `%s`\n", strings.NewReplacer("`", "'", "\n", " ").Replace(w))
+	}
 }
 
 func link(it Item) string {
@@ -119,7 +145,12 @@ func link(it Item) string {
 	return fmt.Sprintf("[%s](%s)", cell(it.Title), it.URL)
 }
 
-// cell keeps text from breaking a Markdown table or link.
+// code puts a file name in a table cell as a code span.
+func code(s string) string {
+	return "`" + strings.NewReplacer("|", `\|`, "`", "'", "\n", " ").Replace(s) + "`"
+}
+
+// cell keeps text from breaking a Markdown table or link, or mentioning someone.
 func cell(s string) string {
-	return strings.NewReplacer("|", `\|`, "\n", " ", "[", `\[`, "]", `\]`).Replace(s)
+	return strings.NewReplacer("|", `\|`, "\n", " ", "[", `\[`, "]", `\]`, "@", "&#64;").Replace(s)
 }

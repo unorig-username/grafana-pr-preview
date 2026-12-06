@@ -90,9 +90,11 @@ the schedule.
 **destroy**, when the pull request is merged or closed: deletes the
 folder and everything in it, and edits the comment to say so.
 
-**reap**, on a schedule: deletes previews whose pull request is closed,
-deleted, or has had no activity (no pushes, comments or reviews) for
+**reap**, on a schedule: deletes previews whose pull request is closed
+or has had no activity (no pushes, comments or reviews) for
 `stale-days`. A push to an idle pull request brings its preview back.
+If GitHub can't find a pull request, reap keeps its preview and fails,
+since that almost always means the token can't read the repository.
 
 ## Naming
 
@@ -105,8 +107,11 @@ deleted, or has had no activity (no pushes, comments or reviews) for
 | Rule label | | `grafana_pr_preview="acme/observability#42"` |
 
 The repo key is a short hash of the repository name, so several
-repositories can share one Grafana. Uids longer than Grafana's 40
-characters are cut and given a hash suffix, so they stay unique.
+repositories can share one Grafana. The folder title names the
+repository too, and nothing is replaced or deleted unless both match, so
+even a key collision can't touch another repository's preview. Uids
+longer than Grafana's 40 characters are cut and given a hash suffix, so
+they stay unique.
 
 ## Alert safety
 
@@ -120,7 +125,8 @@ preview copy of a rule never uses your notification policies:
   pager, reached only the preview contact point.
 - Without `contact-point`, preview rules are paused. You can still open
   them, see their queries and run them in the editor; they just never
-  notify.
+  notify. Don't unpause one by hand: with no contact point, it would go
+  through your real notification policies.
 - Recording rules are always paused, since they would write series into
   a real datasource.
 - If Grafana also sends alerts to an external Alertmanager, which routes
@@ -135,7 +141,7 @@ preview copy of a rule never uses your notification policies:
 | `grafana-url` | | Grafana URL. |
 | `grafana-token` | | Service account token with the Editor role. Empty skips the preview, which is what happens on pull requests from forks and Dependabot, since they can't read secrets. |
 | `contact-point` | | Contact point for preview alerts. Empty pauses preview rules. |
-| `paths` | every changed file | Space-separated directories, files or globs to preview from. |
+| `paths` | every changed file | Space-separated directories, files or globs to preview from. Globs follow Go's `path.Match`, so `*` stays within one directory and there is no `**`; name a directory to include everything under it. |
 | `stale-days` | `7` | Days without activity before a preview is reaped. `0` keeps it until the pull request closes. |
 | `parent-folder` | `pr-previews` | uid of the folder that holds every preview. Empty puts them at the top level. |
 | `command` | from the event | `deploy`, `destroy` or `reap`. |

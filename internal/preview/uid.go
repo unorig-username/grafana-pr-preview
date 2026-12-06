@@ -18,9 +18,10 @@ const maxUID = 40
 var badUIDChars = regexp.MustCompile(`[^a-zA-Z0-9_-]+`)
 
 // RepoKey is a short, stable id for a repository, so several repositories can
-// share one Grafana without their previews colliding.
+// share one Grafana without their previews colliding. Folder titles name the
+// repository too, so a rare key collision is caught before anything is deleted.
 func RepoKey(repo string) string {
-	return shortHash(strings.ToLower(repo))[:6]
+	return shortHash(strings.ToLower(repo))[:8]
 }
 
 // FolderUID is the preview folder for one pull request.

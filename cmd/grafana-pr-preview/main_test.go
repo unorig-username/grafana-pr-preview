@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/unorig-username/grafana-pr-preview/internal/preview"
 )
 
 func TestSelectFiles(t *testing.T) {
@@ -17,9 +19,26 @@ func TestSelectFiles(t *testing.T) {
 		"./alerting/rules.yaml": {"alerting/rules.yaml"},
 		"alerting/*.yml":        {"alerting/rules.yml"},
 		"README.md":             nil,
+		". dashboards":          {"dashboards/a.json", "dashboards/sub/b.json", "alerting/rules.yaml", "alerting/rules.yml", "package.json", "dashboards-old/c.json", ".github/workflows/ci.yml"},
 	} {
 		if got := selectFiles(files, paths); !reflect.DeepEqual(got, want) {
 			t.Errorf("selectFiles(%q) = %q, want %q", paths, got, want)
+		}
+	}
+}
+
+func TestOwns(t *testing.T) {
+	for title, want := range map[string]bool{
+		"acme/obs #7":            true,
+		"acme/obs #7: Fix it":    true,
+		"ACME/Obs #7: case":      true,
+		"acme/obs #70: other PR": false,
+		"acme/obsx #7":           false,
+		"other/repo #7: x":       false,
+		"acme/obs":               false,
+	} {
+		if got := owns(preview.Folder{Title: title}, "acme/obs", 7); got != want {
+			t.Errorf("owns(%q) = %v, want %v", title, got, want)
 		}
 	}
 }

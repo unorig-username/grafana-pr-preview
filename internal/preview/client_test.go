@@ -54,13 +54,14 @@ func TestComment(t *testing.T) {
 	gh := &GitHub{API: srv.URL, Token: "tok", Repo: "acme/obs"}
 	ctx := context.Background()
 
-	if err := gh.Comment(ctx, 7, Removed("gone"), false); err != nil {
+	if err := gh.Comment(ctx, 7, Removed("gone", nil), false); err != nil {
 		t.Fatal(err)
 	}
 	if err := gh.Comment(ctx, 7, "hi", true); err != nil {
 		t.Fatal(err)
 	}
-	existing = append(existing, map[string]any{"id": 99, "body": "x\n" + Marker})
+	// Someone quoting the marker isn't our comment; ours start with it.
+	existing = append(existing, map[string]any{"id": 50, "body": "see " + Marker}, map[string]any{"id": 99, "body": Marker + "\nours"})
 	if err := gh.Comment(ctx, 7, "again", true); err != nil {
 		t.Fatal(err)
 	}

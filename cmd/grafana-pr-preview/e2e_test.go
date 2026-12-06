@@ -153,7 +153,7 @@ func TestEndToEnd(t *testing.T) {
 		_, _ = cli("destroy", "--pr", "12")
 	})
 
-	t.Run("reap removes closed, idle and deleted PRs", func(t *testing.T) {
+	t.Run("reap removes closed and idle PRs, and keeps what it can't vouch for", func(t *testing.T) {
 		for _, n := range []int{8, 9, 10, 11} {
 			gh.setPR(n, "open", false, time.Now())
 			if code, out := cli("deploy", "--pr", strconv.Itoa(n), "alerting/checkout-slo.yaml"); code != 0 {
@@ -162,12 +162,19 @@ func TestEndToEnd(t *testing.T) {
 		}
 		gh.setPR(8, "open", false, time.Now().Add(-10*24*time.Hour))
 		gh.setPR(9, "closed", false, time.Now())
-		gh.deletePR(11)
+		gh.deletePR(11) // what a token without access to the repository sees
+		// Another repository whose key collides with ours.
+		admin.do(http.MethodPost, "/api/folders", map[string]any{"uid": folder(13), "title": "other/repo #13: theirs", "parentUid": "pr-previews"}, nil)
+		gh.setPR(13, "closed", true, time.Now())
 
-		if code, out := cli("reap", "--stale-days", "7"); code != 0 || !strings.Contains(out, "Removed 3 of 4 previews") {
+		code, out := cli("reap", "--stale-days", "7")
+		if code != 2 || !strings.Contains(out, "Removed 2 of 4 previews") || !strings.Contains(out, "can the token read") || !strings.Contains(out, "another repository's preview") {
 			t.Fatalf("reap = %d\n%s", code, out)
 		}
-		for n, want := range map[int]bool{8: false, 9: false, 10: true, 11: false} {
+		if code, out := cli("destroy", "--pr", "13"); code != 2 || !strings.Contains(out, "leaving it alone") {
+			t.Errorf("destroy of another repo's folder = %d\n%s", code, out)
+		}
+		for n, want := range map[int]bool{8: false, 9: false, 10: true, 11: true, 13: true} {
 			if got := admin.hasFolder(folder(n)); got != want {
 				t.Errorf("PR %d preview exists = %v, want %v", n, got, want)
 			}
@@ -178,7 +185,12 @@ func TestEndToEnd(t *testing.T) {
 		if c := gh.comment(t, 9); !strings.Contains(c, "was closed") {
 			t.Errorf("PR 9 comment:\n%s", c)
 		}
-		_, _ = cli("destroy", "--pr", "10")
+		for _, n := range []string{"10", "11"} {
+			if code, out := cli("destroy", "--pr", n); code != 0 {
+				t.Errorf("destroy %s = %d\n%s", n, code, out)
+			}
+		}
+		admin.do(http.MethodDelete, "/api/folders/"+folder(13)+"?forceDeleteRules=true", nil, nil)
 	})
 }
 

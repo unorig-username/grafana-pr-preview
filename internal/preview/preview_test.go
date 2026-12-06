@@ -1,20 +1,22 @@
 package preview
 
 import (
+	"encoding/json"
 	"fmt"
 	"reflect"
 	"regexp"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 var validUID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,40}$`)
 
 func TestRepoKey(t *testing.T) {
 	k := RepoKey("Acme/Observability")
-	if len(k) != 6 || k != RepoKey("acme/observability") {
-		t.Fatalf("RepoKey = %q, want 6 characters, same for any case", k)
+	if len(k) != 8 || k != RepoKey("acme/observability") {
+		t.Fatalf("RepoKey = %q, want 8 characters, same for any case", k)
 	}
 	if k == RepoKey("acme/other") {
 		t.Fatal("two repositories got the same key")
@@ -61,6 +63,17 @@ func TestParseDuration(t *testing.T) {
 	}
 }
 
+func TestSeconds(t *testing.T) {
+	for _, v := range []any{json.Number("60.5"), json.Number("-5"), 0, "soon", true} {
+		if got, err := seconds(v); got != defaultInterval || err == nil {
+			t.Errorf("seconds(%v) = %d, %v; want the default and an error", v, got, err)
+		}
+	}
+	if got, err := seconds(json.Number("30")); got != 30 || err != nil {
+		t.Errorf("seconds(30) = %d, %v", got, err)
+	}
+}
+
 func TestLoad(t *testing.T) {
 	r := Load([]string{
 		"../../testdata/repo/dashboards/checkout.json",
@@ -93,10 +106,10 @@ func TestLoad(t *testing.T) {
 		t.Errorf("groups = %v, want %v", groups, want)
 	}
 
-	if len(r.Warnings) != 3 {
-		t.Fatalf("warnings = %q, want v2, broken and missing", r.Warnings)
+	if len(r.Warnings) != 4 {
+		t.Fatalf("warnings = %q, want v2, empty group, broken and missing", r.Warnings)
 	}
-	for i, want := range []string{"v2beta1 dashboards aren't supported", "broken.json: invalid JSON", "missing.json"} {
+	for i, want := range []string{"v2beta1 dashboards aren't supported", `group "empty" has no rules`, "broken.json: invalid JSON", "missing.json"} {
 		if !strings.Contains(r.Warnings[i], want) {
 			t.Errorf("warning %d = %q, want it to mention %q", i, r.Warnings[i], want)
 		}
@@ -199,6 +212,18 @@ func TestReport(t *testing.T) {
 	r.Rules[0].Err = ""
 	if r.Failed() || !strings.Contains(r.Markdown(), "only to the `previews` contact point") {
 		t.Error("contact point report is wrong")
+	}
+
+	at := Report{FolderTitle: "t", Dashboards: []Item{{Title: "ping @oncall", URL: "u", Source: "a|b`c.json"}}, Warnings: []string{"x.json: `bad` @team\nline"}}
+	if md := at.Markdown(); !strings.Contains(md, "[ping &#64;oncall](u)") || !strings.Contains(md, "`a\\|b'c.json`") || !strings.Contains(md, "- `x.json: 'bad' @team line`") {
+		t.Errorf("escaping:\n%s", md)
+	}
+	if rm := Removed("gone.", []string{"a.json: invalid JSON"}); !strings.HasPrefix(rm, Marker) || !strings.Contains(rm, "Skipped:\n- `a.json: invalid JSON`") {
+		t.Errorf("Removed = %q", rm)
+	}
+	long := Fit(strings.Repeat("é", maxComment))
+	if len(long) > maxComment || !strings.HasSuffix(long, "The job log has everything.\n") || !utf8.ValidString(long) {
+		t.Errorf("Fit: %d bytes, valid UTF-8 %v", len(long), utf8.ValidString(long))
 	}
 
 	many := Report{FolderTitle: "t"}

@@ -44,7 +44,8 @@ Environment:
   GITHUB_REPOSITORY            owner/name, or --repo
   GITHUB_API_URL               for GitHub Enterprise Server
 
-Exit status: 0 ok, 1 Grafana refused something, 2 bad usage or setup.
+Exit status: 0 ok, 1 Grafana refused a dashboard or rule, 2 anything else
+(bad usage or setup, an API error).
 
 Flags:
 `
@@ -193,7 +194,7 @@ func (c *cli) deploy(ctx context.Context, files []string) (int, error) {
 		}
 	}
 
-	exists, err := c.folderExists(ctx, folder)
+	existing, err := c.findFolder(ctx, folder, c.pr)
 	if err != nil {
 		return 0, err
 	}
@@ -202,10 +203,15 @@ func (c *cli) deploy(ctx context.Context, files []string) (int, error) {
 			_, _ = fmt.Fprintln(c.stdout, "skipped", w)
 		}
 		_, _ = fmt.Fprintln(c.stdout, "No dashboards or alert rules to preview.")
-		if exists {
-			return 0, c.remove(ctx, folder, "this PR no longer changes any dashboards or alert rules.")
+		if existing == nil {
+			return 0, nil
 		}
-		return 0, nil
+		reason := "this PR no longer changes any dashboards or alert rules."
+		if len(res.Warnings) > 0 {
+			reason = "nothing in this PR could be read as a dashboard or alert rule."
+		}
+		_, err := c.remove(ctx, folder, c.pr, reason, res.Warnings)
+		return 0, err
 	}
 
 	// Start from an empty folder each time, so files removed from the pull
@@ -215,7 +221,7 @@ func (c *cli) deploy(ctx context.Context, files []string) (int, error) {
 			return 0, err
 		}
 	}
-	if exists {
+	if existing != nil {
 		if err := c.gf.DeleteFolder(ctx, folder); err != nil {
 			return 0, err
 		}
@@ -249,15 +255,17 @@ func (c *cli) deploy(ctx context.Context, files []string) (int, error) {
 
 	// Groups from different folders can share a name; in one preview folder
 	// they would replace each other.
-	names := map[string]int{}
+	used := map[string]bool{}
 	for _, g := range res.Groups {
-		name := g.Name
-		if name == "" {
-			name = "default"
+		base := g.Name
+		if base == "" {
+			base = "default"
 		}
-		if names[name]++; names[name] > 1 {
-			name = fmt.Sprintf("%s (%d)", name, names[name])
+		name := base
+		for i := 2; used[name]; i++ {
+			name = fmt.Sprintf("%s (%d)", base, i)
 		}
+		used[name] = true
 		rules := make([]map[string]any, len(g.Rules))
 		for i, r := range g.Rules {
 			rules[i] = p.Rule(r, name)
@@ -274,7 +282,7 @@ func (c *cli) deploy(ctx context.Context, files []string) (int, error) {
 	}
 
 	_, _ = fmt.Fprint(c.stdout, report.Text())
-	md := report.Markdown()
+	md := preview.Fit(report.Markdown())
 	c.summary(md)
 	if c.gh != nil {
 		if err := c.gh.Comment(ctx, c.pr, md, true); err != nil {
@@ -288,24 +296,26 @@ func (c *cli) deploy(ctx context.Context, files []string) (int, error) {
 }
 
 func (c *cli) destroy(ctx context.Context) error {
+	folder := preview.Preview{Repo: c.repo, PR: c.pr}.FolderUID()
+	existing, err := c.findFolder(ctx, folder, c.pr)
+	if err != nil {
+		return err
+	}
+	if existing == nil {
+		_, _ = fmt.Fprintln(c.stdout, "No preview to remove.")
+		return nil
+	}
 	reason := "removed by hand."
 	if c.gh != nil {
 		pr, err := c.gh.PR(ctx, c.pr)
 		if err != nil {
-			return err
+			// Only the comment's wording depends on the pull request.
+			_, _ = fmt.Fprintln(c.stderr, "warning:", err)
 		}
 		reason = closedReason(pr, reason)
 	}
-	folder := preview.Preview{Repo: c.repo, PR: c.pr}.FolderUID()
-	exists, err := c.folderExists(ctx, folder)
-	if err != nil {
-		return err
-	}
-	if !exists {
-		_, _ = fmt.Fprintln(c.stdout, "No preview to remove.")
-		return nil
-	}
-	return c.remove(ctx, folder, reason)
+	_, err = c.remove(ctx, folder, c.pr, reason, nil)
+	return err
 }
 
 func (c *cli) reap(ctx context.Context) error {
@@ -316,17 +326,25 @@ func (c *cli) reap(ctx context.Context) error {
 	key := preview.RepoKey(c.repo)
 	stale := time.Duration(c.staleDays) * 24 * time.Hour
 	var errs []error
-	removed := 0
+	own, removed := 0, 0
 	for _, f := range folders {
 		n, ok := preview.FolderPR(key, f.UID)
 		if !ok {
 			continue
 		}
+		if !owns(f, c.repo, n) {
+			_, _ = fmt.Fprintf(c.stdout, "Skipped %s (%q): another repository's preview.\n", f.UID, f.Title)
+			continue
+		}
+		own++
 		pr, err := c.gh.PR(ctx, n)
 		var reason string
 		switch {
 		case preview.IsStatus(err, http.StatusNotFound):
-			reason = "" // the pull request is gone, so there is nothing to comment on
+			// GitHub doesn't delete pull requests, so this is almost always a
+			// token that can't read the repository. Keep the preview.
+			errs = append(errs, fmt.Errorf("#%d: %w (can the token read %s?)", n, err, c.repo))
+			continue
 		case err != nil:
 			errs = append(errs, err)
 			continue
@@ -337,27 +355,31 @@ func (c *cli) reap(ctx context.Context) error {
 		default:
 			continue
 		}
-		c.pr = n
-		if err := c.remove(ctx, f.UID, reason); err != nil {
-			errs = append(errs, err)
-			continue
+		deleted, err := c.remove(ctx, f.UID, n, reason, nil)
+		if deleted {
+			removed++
 		}
-		removed++
+		if err != nil {
+			errs = append(errs, err)
+		}
 	}
-	_, _ = fmt.Fprintf(c.stdout, "Removed %d of %d previews.\n", removed, countOwn(folders, key))
+	_, _ = fmt.Fprintf(c.stdout, "Removed %d of %d previews.\n", removed, own)
 	return errors.Join(errs...)
 }
 
-// remove deletes a preview folder and, given a reason, says so on its pull request.
-func (c *cli) remove(ctx context.Context, folder, reason string) error {
+// remove deletes a preview folder and says why on its pull request.
+func (c *cli) remove(ctx context.Context, folder string, pr int, reason string, warnings []string) (deleted bool, err error) {
 	if err := c.gf.DeleteFolder(ctx, folder); err != nil {
-		return err
+		return false, err
 	}
-	_, _ = fmt.Fprintf(c.stdout, "Removed %s (#%d): %s\n", folder, c.pr, reason)
-	if c.gh == nil || reason == "" {
-		return nil
+	_, _ = fmt.Fprintf(c.stdout, "Removed %s (#%d): %s\n", folder, pr, reason)
+	if c.gh == nil {
+		return true, nil
 	}
-	return c.gh.Comment(ctx, c.pr, preview.Removed(reason), false)
+	if err := c.gh.Comment(ctx, pr, preview.Removed(reason, warnings), false); err != nil {
+		return true, fmt.Errorf("#%d: removed the preview, but couldn't update the comment: %w", pr, err)
+	}
+	return true, nil
 }
 
 // previewFolders lists the folders previews live in. A parent that doesn't
@@ -370,14 +392,37 @@ func (c *cli) previewFolders(ctx context.Context) ([]preview.Folder, error) {
 	return fs, err
 }
 
-// folderExists checks by listing, since Grafana answers 403, not 404, to a
-// service account asking for a folder that doesn't exist.
-func (c *cli) folderExists(ctx context.Context, uid string) (bool, error) {
+// findFolder returns this repository's preview folder for a pull request, or
+// nil. It lists rather than asks for the uid, since Grafana answers 403, not
+// 404, to a service account asking for a folder that doesn't exist. A folder
+// with the right uid but another repository's title (a repo key collision) is
+// an error, never something to replace or delete.
+func (c *cli) findFolder(ctx context.Context, uid string, pr int) (*preview.Folder, error) {
 	fs, err := c.previewFolders(ctx)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	return slices.ContainsFunc(fs, func(f preview.Folder) bool { return f.UID == uid }), nil
+	for _, f := range fs {
+		if f.UID != uid {
+			continue
+		}
+		if !owns(f, c.repo, pr) {
+			return nil, fmt.Errorf("folder %s is %q, not a preview of %s #%d; leaving it alone", f.UID, f.Title, c.repo, pr)
+		}
+		return &f, nil
+	}
+	return nil, nil
+}
+
+// owns reports whether a folder's title says it is repo's preview of pr, as
+// Preview.FolderTitle writes it: "owner/name #N" or "owner/name #N: title".
+func owns(f preview.Folder, repo string, pr int) bool {
+	prefix := fmt.Sprintf("%s #%d", repo, pr)
+	if len(f.Title) < len(prefix) || !strings.EqualFold(f.Title[:len(prefix)], prefix) {
+		return false
+	}
+	rest := f.Title[len(prefix):]
+	return rest == "" || strings.HasPrefix(rest, ":")
 }
 
 func (c *cli) summary(md string) {
@@ -404,16 +449,6 @@ func closedReason(pr preview.PullRequest, open string) string {
 	return open
 }
 
-func countOwn(fs []preview.Folder, key string) int {
-	n := 0
-	for _, f := range fs {
-		if _, ok := preview.FolderPR(key, f.UID); ok {
-			n++
-		}
-	}
-	return n
-}
-
 // selectFiles keeps the JSON and YAML files under paths: directories,
 // exact files or path.Match globs. No paths keeps them all.
 func selectFiles(files []string, paths string) []string {
@@ -434,6 +469,9 @@ func selectFiles(files []string, paths string) []string {
 
 func matches(pattern, file string) bool {
 	pattern = strings.TrimPrefix(pattern, "./")
+	if pattern == "" || pattern == "." {
+		return true
+	}
 	if file == pattern || strings.HasPrefix(file, strings.TrimSuffix(pattern, "/")+"/") {
 		return true
 	}

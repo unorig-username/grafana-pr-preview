@@ -149,11 +149,16 @@ func (r *Resources) addProvisioning(source string, d map[string]any) {
 			r.Warnings = append(r.Warnings, fmt.Sprintf("%s: groups[%d] is not a mapping", source, i))
 			continue
 		}
+		rules := maps(gm["rules"])
+		if len(rules) == 0 {
+			r.Warnings = append(r.Warnings, fmt.Sprintf("%s: group %q has no rules", source, str(gm["name"])))
+			continue
+		}
 		interval, err := seconds(gm["interval"])
 		if err != nil {
 			r.Warnings = append(r.Warnings, fmt.Sprintf("%s: group %q: %v, using 1m", source, str(gm["name"]), err))
 		}
-		r.Groups = append(r.Groups, RuleGroup{Source: source, Name: str(gm["name"]), Interval: interval, Rules: maps(gm["rules"])})
+		r.Groups = append(r.Groups, RuleGroup{Source: source, Name: str(gm["name"]), Interval: interval, Rules: rules})
 	}
 }
 
@@ -196,9 +201,13 @@ func seconds(v any) (int64, error) {
 	case nil:
 		return defaultInterval, nil
 	case int:
-		return int64(n), nil
+		if n > 0 {
+			return int64(n), nil
+		}
 	case json.Number:
-		return n.Int64()
+		if i, err := n.Int64(); err == nil && i > 0 {
+			return i, nil
+		}
 	case string:
 		d, err := parseDuration(n)
 		if err != nil {

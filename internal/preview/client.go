@@ -164,8 +164,8 @@ func (g *Grafana) ExternalAlertmanagers(ctx context.Context) (bool, error) {
 	return cfg.Choice == "external" || (cfg.Choice == "all" && cfg.N > 0), nil
 }
 
-// PutRuleGroup creates or replaces an alert rule group in a folder. The rules
-// are left editable in the Grafana UI, so reviewers can try changes on them.
+// PutRuleGroup creates or replaces an alert rule group in a folder. With
+// provenance off, the rules can be edited or deleted in the Grafana UI.
 func (g *Grafana) PutRuleGroup(ctx context.Context, folder, name string, interval int64, rules []map[string]any) error {
 	path := "/api/v1/provisioning/folder/" + url.PathEscape(folder) + "/rule-groups/" + url.PathEscape(name)
 	body := map[string]any{"title": name, "interval": interval, "rules": rules}
@@ -259,7 +259,7 @@ func (gh *GitHub) findComment(ctx context.Context, n int) (int64, error) {
 			return 0, err
 		}
 		for _, c := range cs {
-			if strings.Contains(c.Body, Marker) {
+			if strings.HasPrefix(c.Body, Marker) {
 				return c.ID, nil
 			}
 		}
