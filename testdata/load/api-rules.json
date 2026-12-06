@@ -1,0 +1,5 @@
+[
+  {"uid": "a1", "title": "A1", "folderUID": "f1", "ruleGroup": "g", "condition": "A", "data": [{"refId": "A", "datasourceUid": "prom", "model": {"expr": "up"}}], "id": 3, "orgID": 1, "provenance": "api", "updated": "2026-11-01T00:00:00Z"},
+  {"uid": "a2", "title": "A2", "folderUID": "f1", "ruleGroup": "g", "condition": "A", "data": [{"refId": "A", "datasourceUid": "prom", "model": {"expr": "up"}}]},
+  {"uid": "b1", "title": "B1", "folderUID": "f2", "ruleGroup": "g", "condition": "A", "data": [{"refId": "A", "datasourceUid": "prom", "model": {"expr": "up"}}]}
+]

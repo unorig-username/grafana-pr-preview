@@ -1,0 +1,16 @@
+{
+  "uid": "checkout",
+  "title": "Checkout",
+  "schemaVersion": 41,
+  "tags": ["slo"],
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Requests",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 0},
+      "datasource": {"type": "grafana-testdata-datasource", "uid": "testdata"},
+      "targets": [{"refId": "A", "scenarioId": "random_walk"}]
+    }
+  ]
+}

@@ -1,0 +1,13 @@
+apiVersion: 1
+groups:
+  - name: first
+    interval: 1h30m
+    rules:
+      - uid: f
+        title: F
+        condition: A
+        data: [{refId: A, datasourceUid: prom, model: {expr: up}}]
+---
+apiVersion: 1
+contactPoints:
+  - name: not-previewed

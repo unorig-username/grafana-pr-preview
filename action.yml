@@ -1,0 +1,144 @@
+name: grafana-pr-preview
+description: Preview a pull request's Grafana dashboards and alert rules in a folder of their own, removed on merge, close or inactivity.
+author: Corey Jones
+branding:
+  icon: eye
+  color: orange
+
+inputs:
+  grafana-url:
+    description: Grafana URL, for example https://grafana.example.com.
+    required: true
+  grafana-token:
+    description: Service account token with the Editor role, from a secret. Empty (a fork or Dependabot pull request) skips the preview.
+    required: true
+  contact-point:
+    description: Contact point that receives every preview alert, bypassing your notification policies. Empty pauses preview rules, so nothing notifies.
+    required: false
+    default: ""
+  paths:
+    description: Only preview changed files under these space-separated directories, files or globs. Default is every changed JSON and YAML file that holds a dashboard or alert rule.
+    required: false
+    default: ""
+  stale-days:
+    description: Remove previews of open pull requests with no activity for this many days. 0 keeps them until the pull request closes.
+    required: false
+    default: "7"
+  parent-folder:
+    description: uid of the Grafana folder that holds every preview. Empty puts previews at the top level.
+    required: false
+    default: pr-previews
+  command:
+    description: "deploy, destroy or reap. Default: destroy when a pull request closes, deploy on other pull request events, reap on schedule and workflow_dispatch."
+    required: false
+    default: ""
+  pr:
+    description: Pull request number. Defaults to the event's.
+    required: false
+    default: ${{ github.event.pull_request.number }}
+  github-token:
+    description: Token that reads the pull request and comments on it. Needs pull-requests write.
+    required: false
+    default: ${{ github.token }}
+  version:
+    description: "Release to download, for example v0.1.0. Defaults to the tag the action is pinned to. Set it when you pin the action to a commit SHA."
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    # Pinned to a release tag (or given `version`): download that release's
+    # binary and check it against the release's checksums.txt. Pinned to a
+    # branch or SHA, or on a platform with no release binary: build from
+    # source instead, which needs setup-go.
+    - name: Install grafana-pr-preview
+      id: install
+      shell: bash
+      env:
+        # action_ref and action_repository only resolve in env, not in run.
+        VERSION: ${{ inputs.version }}
+        ACTION_REF: ${{ github.action_ref }}
+        REPO: ${{ github.action_repository || 'unorig-username/grafana-pr-preview' }}
+      run: |
+        if [[ -z "$VERSION" && "$ACTION_REF" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then VERSION="$ACTION_REF"; fi
+        case "$RUNNER_OS/$RUNNER_ARCH" in
+          Linux/X64) asset=grafana-pr-preview_linux_amd64 ;;
+          Linux/ARM64) asset=grafana-pr-preview_linux_arm64 ;;
+          macOS/X64) asset=grafana-pr-preview_darwin_amd64 ;;
+          macOS/ARM64) asset=grafana-pr-preview_darwin_arm64 ;;
+          Windows/X64) asset=grafana-pr-preview_windows_amd64.exe ;;
+          Windows/ARM64) asset=grafana-pr-preview_windows_arm64.exe ;;
+          *) asset="" ;;
+        esac
+        dir="$RUNNER_TEMP/grafana-pr-preview"
+        bin="$dir/grafana-pr-preview"
+        if [[ "$RUNNER_OS" == Windows ]]; then bin="$bin.exe"; fi
+        mkdir -p "$dir"
+        echo "bin=$bin" >> "$GITHUB_OUTPUT"
+        if [[ -z "$VERSION" || -z "$asset" ]]; then
+          echo "No release to download (ref '$ACTION_REF', $RUNNER_OS/$RUNNER_ARCH): building from source."
+          echo "build=true" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        echo "Downloading $asset from $REPO $VERSION"
+        url="https://github.com/$REPO/releases/download/$VERSION"
+        curl -fsSL --retry 3 -o "$dir/$asset" "$url/$asset"
+        curl -fsSL --retry 3 -o "$dir/checksums.txt" "$url/checksums.txt"
+        sum=sha256sum
+        if ! command -v sha256sum > /dev/null; then sum="shasum -a 256"; fi
+        (cd "$dir" && awk -v a="$asset" '$2 == a' checksums.txt | $sum -c -)
+        mv "$dir/$asset" "$bin"
+        chmod +x "$bin"
+
+    # No cache: setup-go only hashes files inside GITHUB_WORKSPACE, and the
+    # action's go.sum lives outside it.
+    - uses: actions/setup-go@v7.0.0
+      if: steps.install.outputs.build == 'true'
+      with:
+        go-version-file: ${{ github.action_path }}/go.mod
+        cache: false
+
+    - name: Build grafana-pr-preview from source
+      if: steps.install.outputs.build == 'true'
+      shell: bash
+      working-directory: ${{ github.action_path }}
+      env:
+        BIN: ${{ steps.install.outputs.bin }}
+      run: go build -o "$BIN" ./cmd/grafana-pr-preview
+
+    - name: Preview
+      shell: bash
+      env:
+        BIN: ${{ steps.install.outputs.bin }}
+        GRAFANA_URL: ${{ inputs.grafana-url }}
+        GRAFANA_TOKEN: ${{ inputs.grafana-token }}
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        EVENT: ${{ github.event_name }}/${{ github.event.action }}
+        INPUT_COMMAND: ${{ inputs.command }}
+        INPUT_PR: ${{ inputs.pr }}
+        INPUT_PATHS: ${{ inputs.paths }}
+        INPUT_CONTACT_POINT: ${{ inputs.contact-point }}
+        INPUT_STALE_DAYS: ${{ inputs.stale-days }}
+        INPUT_PARENT_FOLDER: ${{ inputs.parent-folder }}
+      run: |
+        if [[ -z "$GRAFANA_TOKEN" ]]; then
+          echo "::notice::No Grafana token (a pull request from a fork, or from Dependabot?), so no preview."
+          exit 0
+        fi
+        cmd="$INPUT_COMMAND"
+        if [[ -z "$cmd" ]]; then
+          case "$EVENT" in
+            pull_request/closed) cmd=destroy ;;
+            pull_request/*) cmd=deploy ;;
+            schedule/* | workflow_dispatch/*) cmd=reap ;;
+            *)
+              echo "::error::Can't pick a command for a $EVENT event. Set the command input."
+              exit 2
+              ;;
+          esac
+        fi
+        args=(--stale-days "$INPUT_STALE_DAYS" --parent-folder "$INPUT_PARENT_FOLDER")
+        if [[ "$cmd" != reap ]]; then args+=(--pr "$INPUT_PR"); fi
+        if [[ "$cmd" == deploy ]]; then args+=(--paths "$INPUT_PATHS" --contact-point "$INPUT_CONTACT_POINT"); fi
+        "$BIN" "$cmd" "${args[@]}"

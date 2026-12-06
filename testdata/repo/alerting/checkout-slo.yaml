@@ -1,0 +1,45 @@
+apiVersion: 1
+groups:
+  - orgId: 1
+    name: checkout-slo
+    folder: SLOs
+    interval: 10s
+    rules:
+      - uid: checkout-burn
+        title: Checkout error budget burn
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: testdata
+            model: {refId: A, scenarioId: csv_metric_values, stringInput: "1,1,1"}
+          - refId: B
+            datasourceUid: __expr__
+            model: {refId: B, type: reduce, expression: A, reducer: last}
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions: [{evaluator: {type: gt, params: [0]}}]
+        noDataState: NoData
+        execErrState: Error
+        for: 0s
+        labels: {severity: page, team: payments}
+        annotations: {summary: Checkout is burning its error budget}
+        # A real pager. The preview must never route here.
+        notification_settings: {receiver: pagerduty-payments}
+  - orgId: 1
+    name: checkout-recording
+    folder: SLOs
+    interval: 1m
+    rules:
+      - uid: checkout-requests-rate
+        title: checkout requests
+        record: {metric: "checkout:requests:rate5m", from: A, target_datasource_uid: testdata}
+        data:
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: testdata
+            model: {refId: A, scenarioId: csv_metric_values, stringInput: "1,1,1"}

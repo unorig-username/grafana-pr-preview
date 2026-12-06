@@ -1,0 +1,6 @@
+# A Prometheus rule file: groups, but no Grafana apiVersion. Not ours.
+groups:
+  - name: example
+    rules:
+      - alert: Up
+        expr: up == 0

@@ -1,0 +1,6 @@
+{
+  "apiVersion": "dashboard.grafana.app/v1beta1",
+  "kind": "Dashboard",
+  "metadata": {"name": "latency-overview"},
+  "spec": {"title": "Latency overview", "schemaVersion": 41, "panels": []}
+}

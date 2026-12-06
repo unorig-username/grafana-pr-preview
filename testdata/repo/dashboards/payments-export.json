@@ -1,0 +1,11 @@
+{
+  "meta": {"type": "db", "folderUid": "payments"},
+  "dashboard": {
+    "id": 42,
+    "uid": "payments",
+    "title": "Payments",
+    "version": 7,
+    "schemaVersion": 41,
+    "panels": []
+  }
+}

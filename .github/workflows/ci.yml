@@ -1,0 +1,72 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      grafana:
+        image: grafana/grafana:13.3.1
+        env:
+          GF_SECURITY_ADMIN_PASSWORD: admin
+        ports: ["3000:3000"]
+        options: >-
+          --health-cmd "wget -qO- http://localhost:3000/api/health || exit 1"
+          --health-interval 5s --health-timeout 5s --health-retries 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-go@v7.0.0
+        with:
+          go-version-file: go.mod
+
+      - run: go vet ./...
+      - name: Test, end to end against Grafana 13
+        env:
+          GRAFANA_TEST_URL: http://localhost:3000
+        run: go test -race ./...
+
+      - uses: golangci/golangci-lint-action@v9.3.0
+        with:
+          version: v2.15.0
+
+  action:
+    runs-on: ubuntu-latest
+    services:
+      grafana:
+        image: grafana/grafana:13.3.1
+        env:
+          GF_SECURITY_ADMIN_PASSWORD: admin
+        ports: ["3000:3000"]
+        options: >-
+          --health-cmd "wget -qO- http://localhost:3000/api/health || exit 1"
+          --health-interval 5s --health-timeout 5s --health-retries 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: Editor token
+        id: token
+        run: |
+          sa=$(curl -fsS -u admin:admin -H 'Content-Type: application/json' -d '{"name":"ci","role":"Editor"}' http://localhost:3000/api/serviceaccounts | jq -r .id)
+          key=$(curl -fsS -u admin:admin -H 'Content-Type: application/json' -d '{"name":"ci"}' "http://localhost:3000/api/serviceaccounts/$sa/tokens" | jq -r .key)
+          echo "::add-mask::$key"
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+
+      - name: No token skips the preview
+        uses: ./
+        with:
+          grafana-url: http://localhost:3000
+          grafana-token: ""
+
+      - name: Reap with nothing to reap
+        uses: ./
+        with:
+          grafana-url: http://localhost:3000
+          grafana-token: ${{ steps.token.outputs.key }}
+          command: reap
